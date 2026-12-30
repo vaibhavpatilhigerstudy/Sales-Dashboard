@@ -1567,6 +1567,21 @@ body.view-analysis .topbar{padding-bottom:14px;}
 /* subtle lift on chips and filters */
 .cchip:hover,.tf:hover,.preset:hover{transform:translateY(-1px);}
 
+/* ── Data check note (directors) ── */
+.data-note{margin:10px 0 4px;padding:10px 14px;border-radius:12px;background:#FFFBEB;border:1px solid #FDE68A;color:#92400E;font-size:12.5px;line-height:1.5;}
+.data-note b{font-weight:800;}
+.data-note ul{margin:4px 0 0 18px;padding:0;}
+
+/* ── Academic year switch ── */
+.yr-seg{display:inline-flex;align-items:center;gap:2px;padding:4px;border-radius:14px;background:#fff;border:1px solid var(--line);box-shadow:var(--shadow-sm);}
+.yr-seg[hidden]{display:none;}
+.yr-seg .yr-lbl{font-size:10px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);padding:0 6px 0 8px;}
+.yr-seg button{border:0;background:transparent;font:inherit;font-size:12.5px;font-weight:800;color:#475569;padding:6px 11px;border-radius:10px;cursor:pointer;transition:background .2s ease,color .2s ease;font-variant-numeric:tabular-nums;}
+.yr-seg button:hover:not(.on){background:var(--brand-50);color:var(--brand-700);}
+.yr-seg button.on{background:var(--ink);color:#fff;}
+.yr-seg button:focus-visible{outline:2px solid var(--brand);outline-offset:1px;}
+body.yr-loading #dash{opacity:.55;transition:opacity .2s ease;pointer-events:none;}
+
 /* ── Responsive ── */
 @media (max-width:1000px){ .kpis{grid-template-columns:repeat(2,minmax(0,1fr));} }
 @media (max-width:700px){
@@ -1596,7 +1611,9 @@ body.view-analysis .topbar{padding-bottom:14px;}
   .top-r{display:flex;flex-wrap:wrap;gap:8px;}
   .tabs{width:100%;display:flex;overflow:visible;}
   .tab{flex:1 1 0;padding:8px 2px;font-size:12px;text-align:center;white-space:nowrap;}
-  .cal-btn{width:100%;justify-content:center;}
+  .cal-btn{flex:1;justify-content:center;}
+  .yr-seg{order:3;}
+  .tabs{order:1;} .cal-btn{order:2;}
   .secnav a{padding:8px 11px 11px;font-size:12.5px;}
   .secnav{mask-image:linear-gradient(90deg,#000 85%,transparent);-webkit-mask-image:linear-gradient(90deg,#000 85%,transparent);}
   .kpi-lbl{font-size:10px;letter-spacing:.04em;}
@@ -1725,6 +1742,7 @@ body.view-analysis .topbar{padding-bottom:14px;}
       </div>
     </div>
     <div class="top-r">
+      <div class="yr-seg" id="yrSeg" role="group" aria-label="Academic year" hidden></div>
       <div class="tabs">
         <button class="tab on" data-p="all">All Time</button>
         <button class="tab" data-p="today">Today</button>
@@ -1955,11 +1973,16 @@ body.view-analysis .topbar{padding-bottom:14px;}
 // ═══════════════════════════════════════════════════════
 // CONSTANTS
 // ═══════════════════════════════════════════════════════
-const API = 'https://script.google.com/macros/s/AKfycbx4C3c_1IQtnLycNNhiNIgzjAvDAwbK64LKLEhuhRBMEq5346dl363249QpIRdLhbnw9A/exec';
-const CACHE_KEY  = 'hs_v9_';
+const API = 'https://script.google.com/macros/s/AKfycbyeRlo4o0PZdcQy0er2nhqre2aiiMB7PJxoGyWZSLyNsz6yOB5AWmu1tAoG3TcaGmYCuQ/exec';
+// Academic year shown (2027, 2026 …). '' = the server's current year. Remembered per browser.
+let YEAR = (()=>{ try{ return localStorage.getItem('hs_year')||''; }catch{ return ''; } })();
+let CACHE_KEY = 'hs_v10_' + (YEAR||'cur') + '_';   // each year keeps its own cached copy
+try{ Object.keys(localStorage).filter(k=>k.startsWith('hs_v9_')).forEach(k=>localStorage.removeItem(k)); }catch{}   // copies from before year support
 const MEM_TTL    = 60 * 1000;       // 1 min — data older than this is re-fetched on use
 const DISK_TTL   = 60 * 60 * 1000;  // 1 hr disk cache — survive long sessions
-const BG_REFRESH = 60 * 1000;       // background auto-refresh every minute while the tab is open
+const BG_REFRESH = 60 * 1000;       // background auto-refresh about once a minute while the tab is open
+// Spread requests out: with 100+ dashboards open, nobody refreshes on the same second (±20% random)
+const jitter = ms => Math.round(ms * (0.85 + Math.random() * 0.4));
 let _forceFresh = false;            // set by the ↻ button: ask the server to bypass its cache once
 const RETRY_BASE = 10 * 1000;       // exponential backoff base (10s → 20s → 40s)
 const RETRY_MAX  = 5 * 60 * 1000;   // cap backoff at 5 min
@@ -2253,7 +2276,7 @@ function norm(raw, p){
   }
 
   // ── Week filter: narrow trendRows to the correct Mon–Sun window ──
-  const weekRange = getWeekRange(p);
+  const weekRange = (raw.meta && raw.meta.from) ? null : getWeekRange(p);   // ranged payloads are already exact
   const filteredRows = weekRange
     ? raw.trendRows.filter(r => inRange(r.date, weekRange.mon, weekRange.sun))
     : raw.trendRows;
@@ -2370,6 +2393,7 @@ function _rawFetch(p, from, to, timeoutMs, ver){
     const bad = e => { if(done) return; done=true; clearTimeout(tid); reject(e instanceof Error ? e : new Error(String((e&&e.message)||e))); };
     const viaFetch = () => {
       let url = API+'?sheet='+encodeURIComponent(p)+'&c=1';
+      if(YEAR) url += '&year='+encodeURIComponent(YEAR);
       if(from && to) url += `&from=${from}&to=${to}`;
       if(ver)   url += '&ver='+encodeURIComponent(ver);
       if(fresh) url += '&fresh=1';
@@ -2380,7 +2404,7 @@ function _rawFetch(p, from, to, timeoutMs, ver){
     if(typeof google!=='undefined' && google.script && google.script.run){
       try{
         google.script.run.withSuccessHandler(ok).withFailureHandler(()=>{ if(!done) viaFetch(); })
-          .apiGet(p, from||'', to||'', fresh, ver||'', '1');
+          .apiGet(p, from||'', to||'', fresh, ver||'', '1', YEAR||'');
       }catch(e){ viaFetch(); }
     } else { viaFetch(); }
   });
@@ -2388,6 +2412,7 @@ function _rawFetch(p, from, to, timeoutMs, ver){
 
 // Validate + decode one server response
 function _checkRaw(raw){
+  if(typeof raw==='string'){ try{ raw=JSON.parse(raw); }catch(e){ throw new Error('Bad response'); } }   // prebuilt reply arrives as JSON text
   if(!raw || typeof raw!=='object') throw new Error('Empty response');
   if(raw.error) throw new Error(String(raw.error));
   if(raw.unchanged) return raw;
@@ -2401,7 +2426,7 @@ async function _fetchRetry(p, from, to, ver){
   let lastErr;
   for(let attempt=0; attempt<2; attempt++){
     try{ return _checkRaw(await _rawFetch(p, from, to, FETCH_TIMEOUT, ver)); }
-    catch(e){ lastErr=e; if(attempt<1) await new Promise(r=>setTimeout(r, 1500)); }
+    catch(e){ lastErr=e; if(attempt<1) await new Promise(r=>setTimeout(r, 1000 + Math.random()*1500)); }
   }
   throw lastErr;
 }
@@ -2421,8 +2446,10 @@ function getSnapshot(){
   const cur = mem['all'] || null;
   if(cur && !_forceFresh && _snapOk(cur.data) && (Date.now()-cur.ts) < SNAP_MIN_AGE) return Promise.resolve(cur.data);
   const ver = (cur && _snapOk(cur.data)) ? cur.data.ver : '';
+  const yr = YEAR;
   _snapP = (async()=>{
     const raw = await _fetchRetry('all', null, null, ver);
+    if(yr !== YEAR) throw new Error('year changed');
     _retryCount = 0;
     if(raw.unchanged){
       if(cur){ cur.ts = Date.now(); return cur.data; }     // nothing changed: keep the same object (no re-render)
@@ -2499,6 +2526,46 @@ async function fetchOne(p, from, to){
   return legacyFetch(p, from, to);
 }
 
+// ═══════════════════════════════════════════════════════
+// ACADEMIC YEAR SWITCH — each year is its own admissions tab (Admission_2027, Admission_2026 …)
+// ═══════════════════════════════════════════════════════
+let _yrSig = '';
+function syncYears(meta){
+  const seg = document.getElementById('yrSeg'); if(!seg || !meta) return;
+  const years = Array.isArray(meta.years) ? meta.years : [];
+  const cur = String(meta.year||'');
+  if(cur && !YEAR) YEAR = '';                       // still "server default" — keep it that way
+  const sig = years.join(',')+'|'+cur;
+  if(sig === _yrSig) return; _yrSig = sig;
+  if(years.length < 2){ seg.hidden = true; return; }
+  seg.innerHTML = '<span class="yr-lbl">Year</span>' + years.map(y =>
+    `<button type="button" data-y="${y}" class="${y===cur?'on':''}" aria-pressed="${y===cur}">${y}</button>`).join('');
+  seg.hidden = false;
+}
+function switchYear(y){
+  y = String(y||'');
+  const seg = document.getElementById('yrSeg');
+  const shownYear = seg && seg.querySelector('button.on') ? seg.querySelector('button.on').dataset.y : '';
+  if(!y || y === shownYear) return;
+  YEAR = y;
+  try{ localStorage.setItem('hs_year', y); }catch{}
+  CACHE_KEY = 'hs_v10_' + y + '_';
+  for(const k of Object.keys(mem)) delete mem[k];   // the other year's data must never be re-used
+  for(const k of Object.keys(_dkSig)) delete _dkSig[k];
+  _snapP = null; _renderedSig = null; _retryCount = 0;
+  if(seg){ seg.querySelectorAll('button').forEach(b=>{ const on=b.dataset.y===y; b.classList.toggle('on',on); b.setAttribute('aria-pressed',on); }); }
+  _yrSig = '';
+  document.body.classList.add('yr-loading');
+  const done = ()=>document.body.classList.remove('yr-loading');
+  const p = activePeriod || 'all';
+  Promise.resolve(load(p, p==='custom'?customFrom:null, p==='custom'?customTo:null)).finally(done);
+  setTimeout(done, 15000);
+}
+document.addEventListener('click', e=>{
+  const b = e.target.closest && e.target.closest('#yrSeg button[data-y]');
+  if(b) switchYear(b.dataset.y);
+});
+
 // ── Render only when the data really changed; otherwise just refresh the "updated" stamp ──
 let _renderedSig = null;
 function stampNow(stale){
@@ -2544,7 +2611,7 @@ async function load(p, from=null, to=null, force=false){
     const delay = Math.min(RETRY_BASE * Math.pow(2, _retryCount-1), RETRY_MAX);
     setSt('error', `Retry in ${Math.round(delay/1000)}s`);
     clearTimeout(refreshTimer);
-    refreshTimer = setTimeout(()=>load(p, from, to, true), delay);
+    refreshTimer = setTimeout(()=>load(p, from, to, true), jitter(delay));
   }
 
   // 0. Derived views (Today / Week / Month / Custom): built locally from the snapshot — instant, no network.
@@ -2616,7 +2683,7 @@ async function load(p, from=null, to=null, force=false){
     const delay = Math.min(RETRY_BASE * Math.pow(2, _retryCount-1), RETRY_MAX);
     const secs  = Math.round(delay/1000);
     setSt('error', `Retry in ${secs}s`);
-    refreshTimer = setTimeout(()=>load(p, from, to, true), delay);
+    refreshTimer = setTimeout(()=>load(p, from, to, true), jitter(delay));
     showDash();
   }
 }
@@ -2639,10 +2706,10 @@ function schedRefresh(ck, p, from, to, token){
         _retryCount++;
         const delay = Math.min(RETRY_BASE * Math.pow(2, _retryCount-1), RETRY_MAX);
         setSt('error','Retry soon');
-        refreshTimer = setTimeout(()=>schedRefresh(ck,p,from,to,token), delay);
+        refreshTimer = setTimeout(()=>schedRefresh(ck,p,from,to,token), jitter(delay));
       }
     });
-  }, BG_REFRESH);
+  }, jitter(BG_REFRESH));
 }
 
 // ═══════════════════════════════════════════════════════
@@ -2652,7 +2719,7 @@ function schedRefresh(ck, p, from, to, token){
 function prefetchAll(){
   if(!_isOnline) return;
   if(_canDerive()) return;      // every tab is built from the snapshot — nothing to prefetch
-  const tabs = ['all','today','monthly'];
+  const tabs = ['all','today','monthly','weekly','lastweek'];
   let i = 0;
   function next(){
     if(i >= tabs.length) return;
@@ -2670,25 +2737,7 @@ function prefetchAll(){
   }
   next();
 
-  // Prefetch this week
-  const n=new Date(); n.setHours(0,0,0,0);
-  const wMon=monWeekStart(n), wSun=sunWeekEnd(n);
-  const wf=iso(wMon), wt=iso(wSun), wCk=`cr_${wf}_${wt}`;
-  if(!mem[wCk]){
-    const dk=dkRead(wCk);
-    if(dk){ mem[wCk]={data:dk.data,ts:dk.ts}; }
-    else{ setTimeout(()=>mem[wCk] ? null : fetchOne('weekly',wf,wt).then(d=>{ if(d){ mem[wCk]={data:d,ts:Date.now()}; dkWrite(wCk,d); } }).catch(()=>{}), 6000); }
-  }
-  // Prefetch last week
-  const thisMon=monWeekStart(n);
-  const lMon=new Date(thisMon); lMon.setDate(lMon.getDate()-7);
-  const lSun=new Date(lMon);    lSun.setDate(lSun.getDate()+6);
-  const lf=iso(lMon), lt=iso(lSun), lwCk=`cr_${lf}_${lt}`;
-  if(!mem[lwCk]){
-    const dk=dkRead(lwCk);
-    if(dk){ mem[lwCk]={data:dk.data,ts:dk.ts}; }
-    else{ setTimeout(()=>mem[lwCk] ? null : fetchOne('lastweek',lf,lt).then(d=>{ if(d){ mem[lwCk]={data:d,ts:Date.now()}; dkWrite(lwCk,d); } }).catch(()=>{}), 9000); }
-  }
+  // (weeks are prefetched above with the other tabs — same business date as Today / Month)
 }
 
 // ═══════════════════════════════════════════════════════
@@ -2754,19 +2803,14 @@ function resolveTargets(d, p){
   const isCustom   = p==='custom' || (customFrom && customTo);
 
   // Derive the relevant month abbreviation
-  let targetMo = MO_ABBR[new Date().getMonth()]; // default = current month
+  const _bm=((d.meta&&(d.meta.from||d.meta.today))||'').slice(5,7);
+  let targetMo = _bm ? MO_ABBR[+_bm-1] : MO_ABBR[new Date().getMonth()]; // default = month of the period shown
 
   if(isCustom && customFrom){
     // Custom range — use the month of the start date
     const fromDt = new Date(customFrom);
     if(!isNaN(fromDt)) targetMo = MO_ABBR[fromDt.getMonth()];
-  } else if(isWeekTab && (p==='lastweek')){
-    // Last week — use that week's month
-    const now = new Date();
-    const thisMon = monWeekStart(now);
-    const lMon = new Date(thisMon); lMon.setDate(lMon.getDate()-7);
-    targetMo = MO_ABBR[lMon.getMonth()];
-  }
+  }   // weeks use the month their Monday falls in (meta.from)
   // Month tab and This Week always use current month
 
   // ── Find targets for the target month ──────────────────────────────────
@@ -2815,8 +2859,10 @@ function resolveTargets(d, p){
 // ═══════════════════════════════════════════════════════
 // RENDER
 // ═══════════════════════════════════════════════════════
+const _escAttr=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 function render(d, stale, p){
   _renderedSig = d._sig || null;
+  syncYears(d && d.meta);
   // Install THIS payload's manager / TL / university lists (set by norm()).
   if(d._mgrs && d._tls && d._univs){
     MGRS.length = 0; d._mgrs.forEach(x=>MGRS.push(x));
@@ -2863,6 +2909,16 @@ function render(d, stale, p){
     const m=d.meta||{}, name=_PERIOD_TXT[p]||'Selected period';
     const rng=(m.from&&m.to)?(m.from===m.to?_fmtDay(m.from):_fmtDay(m.from)+' – '+_fmtDay(m.to)):'';
     const pn=$('periodNote'); if(pn) pn.textContent='📅 '+name+((rng&&p!=='all')?' · '+rng:'');
+  }
+  { // Data check (directors): rows in the sheet that need fixing, so nothing is ever left out silently
+    let dn=$('dataNote');
+    if(!dn){ const sb=document.querySelector('#dash .statusbar'); if(sb){ sb.insertAdjacentHTML('afterend','<div class="data-note" id="dataNote" role="status" style="display:none"></div>'); dn=$('dataNote'); } }
+    if(dn){
+      const W=((d.meta||{}).warnings||[]).filter(w=>/NOT counted|empty "Admission|day\/month swaps|have no (Manager|TL|Counsellor)|far from all|suddenly shrank|could not be read|Required column/i.test(w));
+      const show=W.length>0 && roleRank(currentUser?currentUser.role:'public')>=3;
+      dn.style.display=show?'':'none';
+      dn.innerHTML=show?'<b>⚠ Data check — '+_escAttr((d.meta||{}).dataTab||'sheet')+'</b><ul>'+W.map(w=>'<li>'+_escAttr(w)+'</li>').join('')+'</ul>':'';
+    }
   }
 
   // KPIs — animate numbers
@@ -3090,17 +3146,12 @@ function updateDonut(d,rows){
         const resolved=resolveTL(rTL);
         if(resolved!==fk) continue;
       } else {
-        if((r[ft]||'').trim().toLowerCase()!==fname) continue;
+        if(_ckey(r.mgr)!==fk) continue;
       }
       const uRaw2=(r.univ||'').toString().trim(); if(!uRaw2) continue;
       const nk2=uRaw2.toLowerCase().replace(/\s+/g,'').replace(/[^a-z0-9]/g,'');
       let hit=false;
       for(let j=0;j<UL;j++){if(UNIVS[j].k===nk2){uvArr[j]++;hit=true;break;}}
-    }
-    let sum=0; for(let j=0;j<UL;j++) sum+=uvArr[j];
-    if(sum===0){
-      const ratio=(d[fk]||0)/Math.max(d.netAdm||1,1);
-      for(let j=0;j<UL;j++) uvArr[j]=Math.round((d[UNIVS[j].k]||0)*ratio);
     }
   }else{
     for(let j=0;j<UL;j++) uvArr[j]=d[UNIVS[j].k]||0;
@@ -3146,7 +3197,7 @@ function toggleMgrFilter(key,name){
   const d = cached.data;
   const allRows = d.allTrendRows || d.trendRows || [];
   if(activeMgr){
-    const mgrRows = allRows.filter(r=>(r.mgr||'').trim().toLowerCase()===name.toLowerCase());
+    const mgrRows = allRows.filter(r=>_ckey(r.mgr)===activeMgr);
     filterCounselSection(mgrRows, name, 'mgr');
   } else {
     filterCounselSection(allRows, null, null);
@@ -3657,14 +3708,15 @@ function buildCounselMap(rows){
       if(ch===' '||ch==='\t'){key+=' ';sp=true;}
       else{key+=sp?ch.toUpperCase():ch.toLowerCase();sp=false;}
     }
-    if(!map[key]) map[key]={count:0,incentive:0};
-    map[key].count++;
+    const gk=_ckey(raw); if(!gk) continue;                 // "Priya K." and "Priya K" are one person
+    if(!map[gk]) map[gk]={name:key,count:0,incentive:0};
+    map[gk].count++;
     // Use specifically the counsellor incentive field
     const inc = parseFloat(r.incentive) || 0;
-    map[key].incentive += inc;
+    map[gk].incentive += inc;
   }
-  return Object.entries(map)
-    .map(([name,{count,incentive}])=>({name,count,incentive}))
+  return Object.values(map)
+    .map(({name,count,incentive})=>({name,count,incentive}))
     .sort((a,b)=>b.count-a.count);
 }
 
@@ -3729,8 +3781,8 @@ function totalIncCalc(baseRows){
   const range=(m.from&&m.to)?(m.from===m.to?_fmtDay(m.from):_fmtDay(m.from)+' – '+_fmtDay(m.to)):'';
   const chips=[{t:'📅 '+per+(range&&activePeriod!=='all'?' · '+range:''),f:false}];
   if(activeMgr){
-    const x=MGRS.find(v=>v.k===activeMgr), nm=(x?x.n:'').toLowerCase();
-    rows=rows.filter(r=>(r.mgr||'').trim().toLowerCase()===nm);
+    const x=MGRS.find(v=>v.k===activeMgr);
+    rows=rows.filter(r=>_ckey(r.mgr)===activeMgr);
     chips.push({t:'Manager: '+(x?x.n:''),f:true});
   } else if(activeTL){
     const x=TLS.find(v=>v.k===activeTL);
@@ -3831,11 +3883,11 @@ function buildTLIncMap(rows){
   const map=Object.create(null);
   for(let i=0;i<rows.length;i++){
     const r=rows[i];
-    const tl=(r.tl||'').toString().trim();
-    if(!tl) continue;
-    if(!map[tl]) map[tl]={name:tl,count:0,incentive:0};
-    map[tl].count++;
-    map[tl].incentive += parseFloat(r.tlIncentive)||0;
+    const tl=(r.tl||'').toString().trim(), k=_ckey(tl);
+    if(!k) continue;
+    if(!map[k]) map[k]={name:tl,count:0,incentive:0};
+    map[k].count++;
+    map[k].incentive += parseFloat(r.tlIncentive)||0;
   }
   return Object.values(map).sort((a,b)=>b.incentive-a.incentive||b.count-a.count||a.name.localeCompare(b.name));
 }
@@ -3845,11 +3897,11 @@ function buildMgrIncMap(rows){
   const map=Object.create(null);
   for(let i=0;i<rows.length;i++){
     const r=rows[i];
-    const mgr=(r.mgr||'').toString().trim();
-    if(!mgr) continue;
-    if(!map[mgr]) map[mgr]={name:mgr,count:0,incentive:0};
-    map[mgr].count++;
-    map[mgr].incentive += parseFloat(r.mgrIncentive)||0;
+    const mgr=(r.mgr||'').toString().trim(), k=_ckey(mgr);
+    if(!k) continue;
+    if(!map[k]) map[k]={name:mgr,count:0,incentive:0};
+    map[k].count++;
+    map[k].incentive += parseFloat(r.mgrIncentive)||0;
   }
   return Object.values(map).sort((a,b)=>b.incentive-a.incentive||b.count-a.count||a.name.localeCompare(b.name));
 }
@@ -4055,23 +4107,12 @@ $q('.tabs').addEventListener('click',e=>{
   dash.style.opacity = '0.6';
   setTimeout(()=>{ dash.style.opacity='1'; }, 180);
 
+  // Today / This Week / Last Week / Month all use the SAME business date — the sheet's (India) date sent by the
+  // server — so every viewer sees the same week, whatever the clock or time zone of their own device.
   if(p==='lastweek'){
-    const n=new Date(); n.setHours(0,0,0,0);
-    const thisMon=monWeekStart(n);
-    const lMon=new Date(thisMon); lMon.setDate(lMon.getDate()-7);
-    const lSun=new Date(lMon);    lSun.setDate(lSun.getDate()+6);
-    // Only clear cache if stale — don't force re-fetch on every click
-    const lwCk=`cr_${iso(lMon)}_${iso(lSun)}`;
-    const isStale = !mem[lwCk] || (Date.now()-mem[lwCk].ts)>MEM_TTL;
-    if(isStale){ delete mem['lastweek']; try{localStorage.removeItem(CACHE_KEY+'lastweek');}catch(e){} }
-    load('lastweek', iso(lMon), iso(lSun));
+    load('lastweek');
   } else if(p==='thisweek'){
-    const n=new Date(); n.setHours(0,0,0,0);
-    const wMon=monWeekStart(n), wSun=sunWeekEnd(n);
-    const wCk=`cr_${iso(wMon)}_${iso(wSun)}`;
-    const isStale = !mem[wCk] || (Date.now()-mem[wCk].ts)>MEM_TTL;
-    if(isStale){ delete mem['weekly']; try{localStorage.removeItem(CACHE_KEY+'weekly');}catch(e){} }
-    load('weekly', iso(wMon), iso(wSun));
+    load('weekly');
   } else if(p==='monthly'){
     // Only force-clear monthly cache if it's actually stale
     const isStale = !mem['monthly'] || (Date.now()-mem['monthly'].ts)>MEM_TTL;
